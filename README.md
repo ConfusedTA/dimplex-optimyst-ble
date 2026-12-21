@@ -11,6 +11,22 @@ It also documents **how to recover the fire's per-unit BLE passkey using only an
 > These Opti-myst fires pair with their remote using BLE **LE legacy pairing with passkey
 > entry**, and the passkey is unique per unit. Without it you cannot talk to the fire.
 
+## Which Dimplex BLE project do I need?
+
+Dimplex has shipped several different Bluetooth fire generations, each with its own protocol.
+Make sure you're in the right place:
+
+| Your fire | Pairing | Project |
+| --- | --- | --- |
+| **Opti-myst, BLE remote, advertises `FI2403<Dimplex>`** (e.g. RTOPW20E) | LE **legacy passkey**, no bonding — passkey **recoverable with just an ESP32** (this repo) | **← you are here** |
+| Opti-myst **Cassette 400** (CAS400) | legacy passkey, recovered with an nRF52840 sniffer | [Lammerink/Dimplex-Optimyst-BLE](https://github.com/Lammerink/Dimplex-Optimyst-BLE) (Arduino + MQTT) |
+| **Flame Connect** app fires (e.g. Vivente VVT75-EU) | MITM **bonding** with the 6-digit PIN you already have from the app | [zjeeraar/flame-connect-home-assistant](https://github.com/zjeeraar/flame-connect-home-assistant) (ESPHome) |
+
+If your fire is controlled by the **Flame Connect phone app**, you want zjeeraar's project, not
+this one — the register map and pairing differ. This repo is specifically for the older
+BLE-**remote** Opti-myst fires, where the hard part is that there's no app to read the PIN from,
+so the passkey has to be recovered from the remote.
+
 ## What's here
 
 | Path | What it is |
