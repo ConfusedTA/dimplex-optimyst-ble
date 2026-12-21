@@ -1,10 +1,17 @@
 # Dimplex Opti-myst over BLE → Home Assistant
 
 Full Home Assistant control of a Bluetooth-remote **Dimplex Opti-myst** electric fire
-(advertised as `FI2403<Dimplex>`, this unit believed to be an **RTOPW20E**) — flame/mist
-effect, flame level, heater and setpoint, plus water and temperature sensors — from a
-single ESP32 running **ESPHome**, with no cloud. You need the original remote **once**, to
-recover the pairing passkey (see below); after that it's redundant for day-to-day control.
+(advertised as `FI2403<Dimplex>`, this unit believed to be an **RTOPW20E**, possibly sold
+as the **"Tahoe"**) — flame/mist effect, flame level, heater and setpoint, plus water and
+temperature sensors — from a single ESP32 running **ESPHome**, with no cloud. You need the
+original remote **once**, to recover the pairing passkey (see below); after that it's
+redundant for day-to-day control.
+
+<p align="center">
+  <img src="docs/fire.png" alt="Wall-mounted black-glass Dimplex Opti-myst fire (FI2403&lt;Dimplex&gt;)" width="420">
+  <br>
+  <em>The fire this was developed on — a wall-mounted black-glass Opti-myst.</em>
+</p>
 
 It also documents **how to recover the fire's per-unit BLE passkey using only an ESP32**
 (no Bluetooth sniffer hardware), which is the part that makes the rest possible.
