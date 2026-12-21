@@ -1,0 +1,15 @@
+# PlatformIO
+.pio/
+.pioenvs/
+.piolibdeps/
+*.pyc
+__pycache__/
+
+# ESPHome secrets - never publish
+secrets.yaml
+esphome/secrets.yaml
+
+# Editor / OS
+.vscode/
+.DS_Store
+Thumbs.db

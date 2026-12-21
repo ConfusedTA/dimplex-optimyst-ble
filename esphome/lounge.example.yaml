@@ -1,0 +1,363 @@
+# ---------------------------------------------------------------------------
+# Example ESPHome config: Home Assistant control of a Dimplex Opti-myst fire
+# (advertised as FI2403<Dimplex>) over BLE, plus an optional DHT22 room sensor,
+# all on a single ESP32.
+#
+# >>> BEFORE YOU FLASH, CHANGE THE THREE PER-UNIT VALUES BELOW <<<
+#   1. ble_client -> mac_address: your fire's BLE address (from a scan)
+#   2. esp32_ble_tracker name match + the mac in ble_client: your advertised name
+#   3. on_passkey_request -> passkey: YOUR fire's passkey (see the repo README for
+#      how to recover it with just an ESP32 - it is unique per unit)
+#
+# The register map (4008 status, 4009 flame, 1001 heater, ...) was verified on one
+# unit believed to be an RTOPW20E. Other Opti-myst models may differ - use the
+# dump-tool in this repo to confirm before trusting the heater controls.
+# ---------------------------------------------------------------------------
+esphome:
+  name: lounge
+  friendly_name: Lounge
+  comment: Dimplex Opti-myst fire bridge (FI2403<Dimplex>)
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      # The fire exposes 54 characteristics; Bluedroid's default GATT cache drops the
+      # ones past its limit (incl. 0x4008 main status). Newer ESPHome offers
+      # esp32_ble: max_discovered_characteristics instead of this sdkconfig option.
+      CONFIG_BT_GATTC_MAX_CACHE_CHAR: "100"
+
+logger:
+  logs:
+    esp32_ble_client: DEBUG
+    ble_client: DEBUG
+
+# Put the real secrets in your ESPHome secrets.yaml - never commit them.
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  min_auth_mode: WPA2
+  power_save_mode: NONE
+  ap:
+    ssid: "Lounge Fallback Hotspot"
+    password: !secret ap_password
+
+captive_portal:
+
+web_server:
+  port: 80
+
+# ---------------------------------------------------------------------------
+# Dimplex Opti-myst fire over BLE (GATT, legacy passkey pairing, no bonding).
+# All registers live in one service with 16-bit UUID 0x0000; none notify, so poll.
+# Register meanings (this model): 4008 main status 00 off / 01 effect on,
+# 4009 flame level 1-6, 4003 mist-maker load (01 + LE16, ~930 with water),
+# 4004 effect intensity % (2nd byte), 0008 internal temp (01, deg, tenths),
+# 1001 heater (02 on / 04 off), 1003 setpoint LE16 C, 0003 byte1 = element heating.
+# The fire holds ONE connection at a time; while we are connected the remote can't.
+# ---------------------------------------------------------------------------
+substitutions:
+  fire_svc: "0000"
+  fire_name: "FI2403<Dimplex>"       # <-- your fire's advertised name
+  fire_passkey: "695737"             # <-- CHANGE: your fire's unique passkey
+
+esp32_ble:
+  io_capability: keyboard_display
+  auth_req_mode: mitm
+
+esp32_ble_tracker:
+  scan_parameters:
+    active: true
+  # Some units swap between two public addresses across power cycles, so follow by name.
+  on_ble_advertise:
+    - then:
+        - lambda: |-
+            if (x.get_name() != "${fire_name}") return;
+            uint64_t a = x.address_uint64();
+            if (a != id(dimplex_fire).get_address() && !id(fire_connected).state) {
+              char ab[MAC_ADDRESS_PRETTY_BUFFER_SIZE];
+              ESP_LOGI("dimplex", "Fire is now advertising from %s, retargeting", x.address_str_to(ab));
+              id(dimplex_fire).set_address(a);
+            }
+
+ble_client:
+  - mac_address: "00:A0:50:C6:24:A3"   # <-- CHANGE: your fire's BLE address
+    id: dimplex_fire
+    auto_connect: true
+    on_connect:
+      then:
+        - binary_sensor.template.publish:
+            id: fire_connected
+            state: true
+        # ESPHome doesn't start pairing by itself; the fire needs an encrypted (MITM) link.
+        - lambda: |-
+            esp_err_t e = esp_ble_set_encryption(id(dimplex_fire).get_remote_bda(), ESP_BLE_SEC_ENCRYPT_MITM);
+            ESP_LOGI("dimplex", "requested encryption -> %d", e);
+    on_passkey_request:
+      then:
+        - logger.log: "Fire asked for passkey - replying"
+        - ble_client.passkey_reply:
+            id: dimplex_fire
+            passkey: !lambda 'return (uint32_t) atoi("${fire_passkey}");'
+    on_disconnect:
+      then:
+        - binary_sensor.template.publish:
+            id: fire_connected
+            state: false
+
+binary_sensor:
+  - platform: template
+    id: fire_connected
+    name: "Fire Connected"
+    device_class: connectivity
+    entity_category: diagnostic
+
+  - platform: template
+    name: "Fire Low Water"
+    device_class: problem
+    # Only meaningful while the effect runs: the mist maker reads ~900+ with water and ~3 dry.
+    lambda: |-
+      if (id(fire_status).state != 1) return false;
+      return id(fire_mist_load).state < 100;
+
+  - platform: template
+    id: heater_heating
+    name: "Heater Heating"
+    device_class: heat
+
+sensor:
+  # Optional: a room sensor sharing the same ESP32. Remove this block if you don't fit one.
+  - platform: dht
+    model: DHT22
+    pin: 16   # GPIO16 - avoid GPIO12 (strapping pin, breaks flashing)
+    temperature:
+      name: "Lounge Temperature"
+    humidity:
+      name: "Lounge Humidity"
+    update_interval: 60s
+
+  - platform: ble_client
+    type: characteristic
+    ble_client_id: dimplex_fire
+    id: fire_status
+    name: "Fire Status Raw"
+    service_uuid: ${fire_svc}
+    characteristic_uuid: "4008"
+    update_interval: 10s
+    entity_category: diagnostic
+    lambda: |-
+      return x.empty() ? NAN : (float) x[0];
+    on_value:
+      then:
+        - lambda: id(optimyst).publish_state(x >= 1);
+
+  - platform: ble_client
+    type: characteristic
+    ble_client_id: dimplex_fire
+    id: fire_flame_level_raw
+    internal: true
+    service_uuid: ${fire_svc}
+    characteristic_uuid: "4009"
+    update_interval: 30s
+    lambda: |-
+      return x.empty() ? NAN : (float) x[0];
+    on_value:
+      then:
+        - lambda: id(flame_level).publish_state(x);
+
+  - platform: ble_client
+    type: characteristic
+    ble_client_id: dimplex_fire
+    id: fire_mist_load
+    name: "Fire Mist Maker Load"
+    service_uuid: ${fire_svc}
+    characteristic_uuid: "4003"
+    update_interval: 30s
+    entity_category: diagnostic
+    lambda: |-
+      if (x.size() < 3) return NAN;
+      return (float) (x[1] | (x[2] << 8));
+
+  - platform: ble_client
+    type: characteristic
+    ble_client_id: dimplex_fire
+    name: "Fire Effect Intensity"
+    service_uuid: ${fire_svc}
+    characteristic_uuid: "4004"
+    update_interval: 30s
+    unit_of_measurement: "%"
+    lambda: |-
+      if (x.size() < 2) return NAN;
+      return (float) x[1];
+
+  - platform: ble_client
+    type: characteristic
+    ble_client_id: dimplex_fire
+    name: "Fire Internal Temperature"
+    service_uuid: ${fire_svc}
+    characteristic_uuid: "0008"
+    update_interval: 60s
+    device_class: temperature
+    unit_of_measurement: "°C"
+    accuracy_decimals: 1
+    entity_category: diagnostic
+    lambda: |-
+      if (x.size() < 3) return NAN;
+      return x[1] + x[2] / 10.0f;
+
+  - platform: ble_client
+    type: characteristic
+    ble_client_id: dimplex_fire
+    id: fire_heater_raw
+    internal: true
+    service_uuid: ${fire_svc}
+    characteristic_uuid: "1001"
+    update_interval: 15s
+    # 02 = heater on, 04 = heater off (this model)
+    lambda: |-
+      return x.empty() ? NAN : (float) x[0];
+    on_value:
+      then:
+        - lambda: id(heater).publish_state(x == 2);
+
+  - platform: ble_client
+    type: characteristic
+    ble_client_id: dimplex_fire
+    id: fire_setpoint_raw
+    internal: true
+    service_uuid: ${fire_svc}
+    characteristic_uuid: "1003"
+    update_interval: 15s
+    # LE16 degrees C; reads 7 (frost level) while the heater is off.
+    lambda: |-
+      if (x.size() < 2) return NAN;
+      return (float) (x[0] | (x[1] << 8));
+    on_value:
+      then:
+        - lambda: |-
+            if (x >= 15 && x <= 32) id(heater_setpoint).publish_state(x);
+
+  - platform: ble_client
+    type: characteristic
+    ble_client_id: dimplex_fire
+    id: fire_element_raw
+    internal: true
+    service_uuid: ${fire_svc}
+    characteristic_uuid: "0003"
+    update_interval: 15s
+    # byte 2: 01 while the heating element is actually on (thermostat cycles it)
+    lambda: |-
+      return x.size() < 2 ? NAN : (float) x[1];
+    on_value:
+      then:
+        - binary_sensor.template.publish:
+            id: heater_heating
+            state: !lambda return x == 1;
+
+
+switch:
+  - platform: template
+    id: optimyst
+    name: "Optimyst"
+    icon: mdi:fireplace
+    # Never send anything to the fire at boot; state comes from the fire (Fire Status Raw).
+    restore_mode: DISABLED
+    turn_on_action:
+      - ble_client.ble_write:
+          id: dimplex_fire
+          service_uuid: ${fire_svc}
+          characteristic_uuid: "4008"
+          value: [0x01]
+      - delay: 1s
+      - component.update: fire_status
+    turn_off_action:
+      - ble_client.ble_write:
+          id: dimplex_fire
+          service_uuid: ${fire_svc}
+          characteristic_uuid: "4008"
+          value: [0x00]
+      - delay: 1s
+      - component.update: fire_status
+
+  - platform: template
+    id: heater
+    name: "Heater"
+    icon: mdi:radiator
+    restore_mode: DISABLED
+    turn_on_action:
+      - ble_client.ble_write:
+          id: dimplex_fire
+          service_uuid: ${fire_svc}
+          characteristic_uuid: "1001"
+          value: [0x02, 0x00]
+      - delay: 1s
+      - component.update: fire_heater_raw
+      - component.update: fire_setpoint_raw
+    turn_off_action:
+      - ble_client.ble_write:
+          id: dimplex_fire
+          service_uuid: ${fire_svc}
+          characteristic_uuid: "1001"
+          value: [0x04, 0x00]
+      - delay: 1s
+      - component.update: fire_heater_raw
+      - component.update: fire_setpoint_raw
+
+  - platform: restart
+    name: "Fire Bridge Restart"
+
+  # Release the fire's single BLE connection (e.g. so the original remote can be used).
+  - platform: ble_client
+    ble_client_id: dimplex_fire
+    name: "Fire BLE Link"
+    icon: mdi:bluetooth-connect
+    entity_category: config
+
+number:
+  - platform: template
+    id: flame_level
+    name: "Flame Level"
+    icon: mdi:fire
+    min_value: 1
+    max_value: 6
+    step: 1
+    mode: slider
+    set_action:
+      - ble_client.ble_write:
+          id: dimplex_fire
+          service_uuid: ${fire_svc}
+          characteristic_uuid: "4009"
+          value: !lambda |-
+            return {(uint8_t) x};
+      - delay: 1s
+      - component.update: fire_flame_level_raw
+
+  - platform: template
+    id: heater_setpoint
+    name: "Heater Setpoint"
+    icon: mdi:thermometer
+    device_class: temperature
+    unit_of_measurement: "°C"
+    min_value: 15
+    max_value: 32
+    step: 1
+    mode: box
+    # Only takes effect while the heater is on.
+    set_action:
+      - ble_client.ble_write:
+          id: dimplex_fire
+          service_uuid: ${fire_svc}
+          characteristic_uuid: "1003"
+          value: !lambda |-
+            return {(uint8_t) x, 0x00};
+      - delay: 1s
+      - component.update: fire_setpoint_raw

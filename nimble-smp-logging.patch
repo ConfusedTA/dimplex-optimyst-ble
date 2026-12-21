@@ -1,0 +1,48 @@
+--- ble_sm.c.orig	2026-12-16 22:41:49.291103300 +0000
++++ ble_sm.c	2026-12-16 22:41:59.078972500 +0000
+@@ -2923,6 +2923,19 @@
+     return res.app_status;
+ }
+ 
++/* DIMPLEX-CAPTURE: dump raw SMP PDUs (opcode + payload, little-endian as on air) */
++#include <stdio.h>
++void dimplex_smp_dump(const char *dir, uint16_t conn_handle, struct os_mbuf *om)
++{
++    uint8_t buf[40];
++    int len = OS_MBUF_PKTLEN(om);
++    if (len > (int)sizeof buf) len = sizeof buf;
++    if (os_mbuf_copydata(om, 0, len, buf) != 0) return;
++    printf("[SMP %s] conn=%u len=%d data=", dir, conn_handle, len);
++    for (int i = 0; i < len; i++) printf("%02x", buf[i]);
++    printf("\n");
++}
++
+ static int
+ ble_sm_rx(struct ble_l2cap_chan *chan)
+ {
+@@ -2942,6 +2955,7 @@
+ 
+     om = &chan->rx_buf;
+     BLE_HS_DBG_ASSERT(*om != NULL);
++    dimplex_smp_dump("RX", conn_handle, *om);
+ 
+     rc = os_mbuf_copydata(*om, 0, 1, &op);
+     if (rc != 0) {
+--- ble_sm_cmd.c.orig	2026-12-16 22:41:49.327385800 +0000
++++ ble_sm_cmd.c	2026-12-16 22:41:59.078972500 +0000
+@@ -49,6 +49,7 @@
+     return hdr->data;
+ }
+ 
++void dimplex_smp_dump(const char *dir, uint16_t conn_handle, struct os_mbuf *om);
+ /* this function consumes tx os_mbuf */
+ int
+ ble_sm_tx(uint16_t conn_handle, struct os_mbuf *txom)
+@@ -64,6 +65,7 @@
+     rc = ble_hs_misc_conn_chan_find_reqd(conn_handle, BLE_L2CAP_CID_SM,
+                                          &conn, &chan);
+     if (rc == 0) {
++        dimplex_smp_dump("TX", conn_handle, txom);
+         rc = ble_l2cap_tx(conn, chan, txom);
+     } else {
+         os_mbuf_free_chain(txom);
