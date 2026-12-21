@@ -8,7 +8,7 @@ original remote **once**, to recover the pairing passkey (see below); after that
 redundant for day-to-day control.
 
 <p align="center">
-  <img src="docs/fire.png" alt="Wall-mounted black-glass Dimplex Opti-myst fire (FI2403&lt;Dimplex&gt;)" width="420">
+  <img src="docs/fire-in-situ.png" alt="Wall-mounted black-glass Dimplex Opti-myst fire (FI2403&lt;Dimplex&gt;)" width="420">
   <br>
   <em>The fire this was developed on — a wall-mounted black-glass Opti-myst.</em>
 </p>
